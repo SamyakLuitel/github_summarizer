@@ -2,11 +2,15 @@ from fastapi import FastAPI, HTTPException
 import httpx
 import base64
 import logging
-from github_summarizer.model import SummarizeRequest, RepoSummary
+from github_summarizer.model import SummarizeRequest, SummarizeResponse, ErrorResponse
 from github_summarizer.llm.llm_factory import LLMFactory, LangChainProvider
 from github_summarizer.prompts import build_prompt
-from github_summarizer.github import gather_repo_context
 from github_summarizer.config import settings
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from github_summarizer.llm.llm_client import call_llm
+from github_summarizer.githubUtils import fetch_repo_context
+
 
 # Configure logging
 logging.basicConfig(
@@ -39,49 +43,73 @@ async def list_providers():
     return {"providers": providers}
 
 
-@app.post("/summarize", response_model=RepoSummary)
-async def summarize(req: SummarizeRequest):
-    logger.info(f"📝 Summarize request: repo={req.url}, provider={req.provider}, model={req.model}")
-    
-    try:
-        logger.info(f"🔧 Initializing LLM provider: {req.provider}")
-        llm = LangChainProvider(req.provider, model=req.model)
-        logger.info(f"✓ LLM initialized: {req.provider} with model {req.model}")
-    except (ValueError, RuntimeError) as exc:
-        logger.error(f"❌ Failed to initialize LLM: {exc}")
-        raise HTTPException(400, str(exc))
 
+
+@app.post(
+    "/summarize",
+    response_model=SummarizeResponse,
+    responses={
+        400: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+        502: {"model": ErrorResponse},
+    },
+)
+async def summarize(req: SummarizeRequest):
+    # 1. Fetch repository content from GitHub
     try:
-        logger.info(f"🔍 Gathering repository context from: {req.url}")
-        ctx = await gather_repo_context(req.url, req.include_languages, req.include_recent_commits)
-        logger.info(f"✓ Context gathered for repo: {ctx.get('name')}")
+        ctx = await fetch_repo_context(
+            req.github_url,
+            max_context_chars=settings.max_context_chars,
+            github_token=settings.github_token,
+        )
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        logger.error(f"❌ GitHub API error (status {status}): {exc}")
         if status == 404:
-            raise HTTPException(404, "Repository not found or private.")
+            return JSONResponse(
+                status_code=404,
+                content={"status": "error", "message": "Repository not found. Check the URL or ensure it is public."},
+            )
         if status == 403:
-            raise HTTPException(429, "GitHub rate limit reached.")
-        raise HTTPException(502, f"GitHub API error: {status}")
+            return JSONResponse(
+                status_code=429,
+                content={"status": "error", "message": "GitHub rate limit reached. Try again in a moment."},
+            )
+        return JSONResponse(
+            status_code=502,
+            content={"status": "error", "message": f"GitHub API error (HTTP {status})."},
+        )
     except httpx.RequestError as exc:
-        logger.error(f"❌ Network error while fetching repo: {exc}")
-        raise HTTPException(502, f"Network error: {exc}")
+        return JSONResponse(
+            status_code=502,
+            content={"status": "error", "message": f"Network error contacting GitHub: {exc}"},
+        )
 
+    # Guard: empty repository
+    if not ctx.tree and not ctx.files:
+        return JSONResponse(
+            status_code=422,
+            content={"status": "error", "message": "Repository appears to be empty."},
+        )
+
+    # 2. Build prompt and call LLM
     try:
-        logger.info(f"💬 Calling LLM to generate summary...")
-        summary_text = llm.complete(build_prompt(ctx))
-        logger.info(f"✓ Summary generated successfully ({len(summary_text)} chars)")
+        prompt = build_prompt(ctx)
+        result = call_llm(prompt)
+    except RuntimeError as exc:
+        # Missing API key or similar config error
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})
     except Exception as exc:
-        logger.error(f"❌ LLM API error: {exc}")
-        raise HTTPException(502, f"{req.provider} API error: {exc}")
+        return JSONResponse(
+            status_code=502,
+            content={"status": "error", "message": f"LLM API error: {exc}"},
+        )
 
-    logger.info(f"✅ Successfully summarized {ctx.get('name')} using {req.provider}")
-    return RepoSummary(
-        repo=ctx["name"], summary=summary_text,
-        provider_used=llm.provider_name, model_used=llm.model,
-        stars=ctx["stars"], forks=ctx["forks"], open_issues=ctx["open_issues"],
-        primary_language=ctx["primary_language"], topics=ctx["topics"], license=ctx["license"],
-    )
+    return SummarizeResponse(**result)
+
 
 
 @app.get("/")
@@ -89,3 +117,13 @@ async def root():
     logger.info("📍 Root endpoint accessed")
     return {"service": "GitHub Repo Summarizer", "version": "2.0.0",
             "docs": "/docs", "supported_providers": LLMFactory.available_providers()}
+
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request, exc):
+    messages = [str(e["msg"]) for e in exc.errors()]
+    return JSONResponse(
+        status_code=400,
+        content={"status": "error", "message": "; ".join(messages)},
+    )

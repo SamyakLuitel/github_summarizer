@@ -1,42 +1,52 @@
-def build_prompt(ctx: dict) -> str:
-    commits_block = ""
-    if ctx.get("recent_commits"):
-        lines = "\n".join(
-            f"  - [{c['date'][:10]}] {c['author']}: {c['message']}"
-            for c in ctx["recent_commits"]
-        )
-        commits_block = f"\nRecent commits:\n{lines}"
+from __future__ import annotations
+from github_summarizer.githubUtils import RepoContext
 
-    langs_block = ""
-    if ctx.get("languages"):
-        total = sum(ctx["languages"].values()) or 1
-        top = sorted(ctx["languages"].items(), key=lambda x: -x[1])[:6]
-        langs_block = "\nLanguage breakdown: " + ", ".join(
-            f"{lang} ({b:_d} bytes / {b / total:.0%})" for lang, b in top
-        )
+def build_prompt(ctx: RepoContext) -> str:
+    # --- Directory tree (capped at 200 entries to avoid bloat) ---
+    tree_lines = ctx.tree[:200]
+    if len(ctx.tree) > 200:
+        tree_lines.append(f"... and {len(ctx.tree) - 200} more files")
+    tree_block = "\n".join(tree_lines)
 
-    return f"""You are a senior software engineer writing a concise summary of a GitHub repo.
+    # --- File contents ---
+    files_block = ""
+    for f in ctx.files:
+        files_block += f"\n\n### {f.path}\n```\n{f.content}\n```"
 
-Repository: {ctx['name']}
-Description: {ctx['description']}
-Stars: {ctx['stars']:,}  |  Forks: {ctx['forks']:,}  |  Open issues: {ctx['open_issues']:,}
-Primary language: {ctx['primary_language'] or 'unknown'}
-Topics: {', '.join(ctx['topics']) or 'none'}
-License: {ctx['license'] or 'not specified'}
-Created: {ctx.get('created_at','')[:10]}  |  Last updated: {ctx.get('updated_at','')[:10]}
-Root files: {', '.join(ctx['root_files'][:20])}{langs_block}{commits_block}
+    if not files_block:
+        files_block = "(no file contents available)"
 
-README:
+    return f"""You are a senior software engineer analysing a GitHub repository.
+Your job is to produce a structured JSON summary of the project.
+
+## Repository metadata
+- Name: {ctx.name}
+- Description: {ctx.description or "(none provided)"}
+- Primary language: {ctx.primary_language or "unknown"}
+- Topics/tags: {", ".join(ctx.topics) if ctx.topics else "none"}
+- Stars: {ctx.stars:,}  |  Forks: {ctx.forks:,}
+- License: {ctx.license or "not specified"}
+
+## Directory tree (filtered — binaries, lock files, and vendor dirs excluded)
+```
+{tree_block}
+```
+
+## Key file contents
+{files_block}
+
 ---
-{ctx.get('readme', '(no README found)')}
----
 
-Write a plain prose summary (no bullet points) covering:
-1. What it is and what problem it solves (1-2 sentences)
-2. Who it's for (1 sentence)
-3. How it works - key technical approach and architecture (2-4 sentences)
-4. Project health - activity and maintenance signals (1-2 sentences)
-5. Where to start - first steps for a new user or contributor (1-2 sentences)
+Based on the above, respond with ONLY a valid JSON object — no markdown fences, no commentary, no extra text — in exactly this format:
 
-Under 250 words. No filler words like "robust" or "powerful".
+{{
+  "summary": "A clear 2-4 sentence description of what this project does and what problem it solves. Write for a technical audience. Be specific about the project's purpose, not generic.",
+  "technologies": ["list", "of", "main", "languages", "frameworks", "and", "tools"],
+  "structure": "1-3 sentences describing the project layout: where the main source code lives, how tests are organised, any notable architectural patterns visible from the file tree."
+}}
+
+Rules:
+- summary: factual, specific, no filler words like "robust" or "powerful"
+- technologies: include languages, major frameworks/libraries, and key tooling — 3 to 10 items
+- structure: describe the actual directory layout you can see, not generic advice
 """

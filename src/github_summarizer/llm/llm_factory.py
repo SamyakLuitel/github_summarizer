@@ -1,3 +1,4 @@
+# src/github_summarizer/llm/factory.py
 from __future__ import annotations
 
 import importlib
@@ -5,7 +6,8 @@ from typing import Optional
 
 from langchain_core.messages import HumanMessage
 from langchain_core.language_models.chat_models import BaseChatModel
-from github_summarizer.llm.provider import _PROVIDERS
+
+from github_summarizer.llm.providers import _PROVIDERS
 
 
 class LLMFactory:
@@ -43,10 +45,13 @@ class LangChainProvider:
         self.provider_name = provider.lower()
         self.model = model or _PROVIDERS[self.provider_name]["default_model"]
 
-    def complete(self, prompt: str, max_tokens: int = 600) -> str:
+    def complete(self, prompt: str, max_tokens: int = 1024) -> str:
+        from github_summarizer.config import settings
+
+        cfg = {"max_tokens": max_tokens, "temperature": float(settings.default_temperature)}
         response = (
             self._llm
-            .with_config({"max_tokens": max_tokens})
+            .with_config(cfg)
             .invoke([HumanMessage(content=prompt)])
         )
-        return response.content.strip()
+        return response.content.strip() 

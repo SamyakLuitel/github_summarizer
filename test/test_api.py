@@ -45,7 +45,7 @@ class TestSummarizeEndpoint:
     """Test summarize endpoint"""
 
     @patch("github_summarizer.main.LangChainProvider")
-    @patch("github_summarizer.main.gather_repo_context")
+    @patch("github_summarizer.main.fetch_repo_context", new_callable=AsyncMock)
     async def test_successful_summarize(
         self,
         mock_gather,
@@ -104,7 +104,7 @@ class TestSummarizeEndpoint:
         assert response.status_code == 400
         assert "Invalid API key" in response.json()["detail"]
 
-    @patch("github_summarizer.main.gather_repo_context")
+    @patch("github_summarizer.main.fetch_repo_context", new_callable=AsyncMock)
     @patch("github_summarizer.main.LangChainProvider")
     def test_github_not_found_error(
         self,
@@ -130,7 +130,7 @@ class TestSummarizeEndpoint:
         assert resp.status_code == 404
         assert "not found or private" in resp.json()["detail"].lower()
 
-    @patch("github_summarizer.main.gather_repo_context")
+    @patch("github_summarizer.main.fetch_repo_context", new_callable=AsyncMock)
     @patch("github_summarizer.main.LangChainProvider")
     def test_github_rate_limit_error(
         self,
@@ -155,7 +155,7 @@ class TestSummarizeEndpoint:
         resp = client.post("/summarize", json=sample_summarize_request)
         assert resp.status_code == 429
 
-    @patch("github_summarizer.main.gather_repo_context")
+    @patch("github_summarizer.main.fetch_repo_context", new_callable=AsyncMock)
     @patch("github_summarizer.main.LangChainProvider")
     def test_network_error(
         self,
@@ -174,7 +174,7 @@ class TestSummarizeEndpoint:
         assert "Network error" in resp.json()["detail"]
 
     @patch("github_summarizer.main.build_prompt")
-    @patch("github_summarizer.main.gather_repo_context")
+    @patch("github_summarizer.main.fetch_repo_context", new_callable=AsyncMock)
     @patch("github_summarizer.main.LangChainProvider")
     def test_llm_api_error(
         self,
